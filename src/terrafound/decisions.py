@@ -300,7 +300,10 @@ _BLOCK = re.compile(r'^(resource|data|module) "([^"]+)"(?: "([^"]+)")?')
 BLOCKING = ("Invalid for_each argument", "Invalid count argument")
 
 
-def plan_blocked(diags) -> list[Decision]:
+def plan_blocked(diags, static=None) -> list[Decision]:
+    """`static`, if given, is `(graph, dir_map, root)` from `staticgraph.build_graph` /
+    `hcl_locals.module_dir_map`: used to chase a blocking dependency down to a real, importable
+    resource when Terraform's own diagnostic doesn't name one, or names a data source."""
     out = []
     for d in diags:
         if d.summary not in BLOCKING:
@@ -314,7 +317,14 @@ def plan_blocked(diags) -> list[Decision]:
             where = d.address or "?"
         arg = "for_each" if "for_each" in d.summary else "count"
         deps = sorted({_resource_of(t) for t in d.unknown_refs})
-        dep_txt = ", ".join(f"`{x}`" for x in deps) or "another resource"
+        static_deps: set[str] = set()
+        if static is not None and m and m.group(1) in ("resource", "data"):
+            from .staticgraph import seed_candidates
+
+            graph, dir_map, root = static
+            static_deps = seed_candidates(graph, dir_map, root, d.filename, where)
+        all_deps = sorted(set(deps) | static_deps)
+        dep_txt = ", ".join(f"`{x}`" for x in (deps or sorted(static_deps))) or "another resource"
         out.append(Decision(
             "plan_blocked", where,
             f"The configuration doesn't plan against empty state: the `{arg}` of `{where}` depends on {dep_txt}, "
@@ -325,7 +335,7 @@ def plan_blocked(diags) -> list[Decision]:
                 "first and plans again.",
                 f"Temporarily hardcode the `{arg}` keys in the configuration for the rebuild, then revert.",
             ],
-            {"error": d.summary, "file": f"{d.filename}:{d.line}" if d.filename else None, "depends_on": deps},
+            {"error": d.summary, "file": f"{d.filename}:{d.line}" if d.filename else None, "depends_on": all_deps},
         ))
     return out
 

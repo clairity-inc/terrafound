@@ -123,8 +123,8 @@ def module_locals(module_dir: Path) -> dict[str, set[str]]:
     return out
 
 
-def locals_index(root: Path, data_dir: Path) -> dict[str, dict[str, set[str]]]:
-    """Module prefix ("" or "module.a.module.b.") -> local name -> references, using the module
+def module_dir_map(root: Path, data_dir: Path) -> dict[str, Path]:
+    """Module prefix ("" or "module.a.module.b.") -> its source directory, using the module
     directories `init` recorded in `modules.json`."""
     dirs = {"": root}
     try:
@@ -135,4 +135,11 @@ def locals_index(root: Path, data_dir: Path) -> dict[str, dict[str, set[str]]]:
         key, d = m.get("Key") or "", m.get("Dir")
         if key and d:
             dirs["".join(f"module.{p}." for p in key.split("."))] = (root / d).resolve()
+    return dirs
+
+
+def locals_index(root: Path, data_dir: Path) -> dict[str, dict[str, set[str]]]:
+    """Module prefix ("" or "module.a.module.b.") -> local name -> references, using the module
+    directories `init` recorded in `modules.json`."""
+    dirs = module_dir_map(root, data_dir)
     return {prefix: module_locals(d) for prefix, d in dirs.items() if d.is_dir()}

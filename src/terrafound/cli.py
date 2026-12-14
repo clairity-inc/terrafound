@@ -14,13 +14,14 @@ from . import addr as A
 from . import preflight
 from .commit import commit
 from .decisions import EXIT_DECISIONS, collect, plan_blocked
-from .hcl_locals import locals_index
+from .hcl_locals import locals_index, module_dir_map
 from .harvest import Harvested, load_sources, parse_overrides
 from .localvals import patch_inputs, drop_leftover_sentinels, is_sentinel, recover
 from .plan import PlanIndex
 from .report import summarize, write
 from .resolve import FAILED, RESOLVED, Resolution, reject_duplicates, resolve
 from .rules import RECOVERABLE_LOCAL, Ctx, shown_id
+from .staticgraph import build_graph
 from .tf import Terraform, TerraformError
 
 
@@ -79,6 +80,8 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
         return preflight.EXIT_BLOCKED
     tf.init()
     local_refs = locals_index(tf.root, tf.workdir / "tf-data")
+    dir_map = module_dir_map(tf.root, tf.workdir / "tf-data")
+    static_graph = (build_graph(dir_map), dir_map, tf.root)
     drop_leftover_sentinels(tf)
     var_sentinels, plan_err = ({}, None) if ns.no_probe_vars else _sentinel_missing_vars(tf, out)
     resolutions: dict[str, Resolution] = {}
@@ -101,7 +104,7 @@ def cmd_rebuild(ns: argparse.Namespace) -> int:
             if rnd > 1:
                 log.warn(str(e))
                 break
-            blocked = _first_plan(tf, planfile, e, harvested, imported, sources)
+            blocked = _first_plan(tf, planfile, e, harvested, imported, sources, static_graph)
             if blocked is None:
                 pass
             elif blocked:
@@ -276,10 +279,10 @@ def _notes(tf: Terraform) -> list[str]:
 
 
 def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: dict[str, Harvested],
-                imported: dict[str, str], sources: dict[str, str]) -> list | None:
+                imported: dict[str, str], sources: dict[str, str], static: tuple | None = None) -> list | None:
     """Handle a failed first plan. Returns None once the plan succeeds, plan_blocked decisions if
     for_each/count keys depend on unknown values, or [] for any other error."""
-    blocked = plan_blocked(err.diagnostics)
+    blocked = plan_blocked(err.diagnostics, static=static)
     if not blocked:
         log.warn(str(err))
         log.warn("the configuration has to plan before terrafound can enumerate it; fix the errors above "
@@ -299,7 +302,7 @@ def _first_plan(tf: Terraform, planfile: Path, err: TerraformError, harvested: d
         tf.plan(planfile)
         return None
     except TerraformError as e:
-        return plan_blocked(e.diagnostics) or _first_plan(tf, planfile, e, {}, imported, sources)
+        return plan_blocked(e.diagnostics, static=static) or _first_plan(tf, planfile, e, {}, imported, sources, static)
 
 
 EXIT_NOTHING_IMPORTED = 5
